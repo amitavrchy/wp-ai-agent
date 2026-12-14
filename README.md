@@ -75,9 +75,13 @@ Turn it on in Settings. The plugin tails `debug.log`, records PHP fatals, and re
 With the site up and `composer install` already done:
 
 ```powershell
-docker compose exec wordpress php /var/www/html/wp-content/plugins/wp-ai-agent/vendor/bin/phpunit -c /var/www/html/wp-content/plugins/wp-ai-agent/phpunit.xml.dist
+docker compose exec --user www-data wordpress php /var/www/html/wp-content/plugins/wp-ai-agent/vendor/bin/phpunit -c /var/www/html/wp-content/plugins/wp-ai-agent/phpunit.xml.dist
 docker compose --profile tools run --rm --user 33:33 --entrypoint wp wpcli eval-file /var/www/html/wp-content/plugins/wp-ai-agent/docker/e2e.php
 ```
+
+Always run PHP as `www-data` (uid 33), never as root. The tests write plugin files, snapshots, and the rollback marker under `wp-content`. Run as root, those files end up owned by root, and Apache (running as `www-data`) can then no longer update, roll back, or delete them, which breaks the site and later test runs. If that already happened, fix it with `docker compose exec wordpress chown -R www-data:www-data /var/www/html/wp-content`.
+
+The test suite runs against the dev site's own database and `wp-content`, not a separate test database. It creates and removes its own fixtures, but it does stage, apply, and roll back real change sets on that site, so do not run it against a site whose data you care about.
 
 PHPUnit covers the safety pipeline, fatal rollback, Gutenberg and Elementor adapters, patch re-apply, the decision ladder, and the OpenAI adapter against a fake HTTP response. `docker/e2e.php` drives the REST API on the running site, including the stub checkout request and a fatal that must roll back.
 
