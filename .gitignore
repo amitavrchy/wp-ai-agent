@@ -1,0 +1,12 @@
+/vendor/
+/docker/*.zip
+/node_modules/
+.phpunit.result.cache
+.phpcs-cache
+.DS_Store
+*.log
+wp-config.php
+.idea/
+.vscode/
+
+/*.zip
