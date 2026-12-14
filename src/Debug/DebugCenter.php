@@ -43,6 +43,10 @@ class DebugCenter {
 		if ( ! is_array( $error ) || ! in_array( $error['type'], $fatal, true ) ) {
 			return;
 		}
+		// Premium only. Checked last so ordinary requests skip the license lookup.
+		if ( ! \CodeSaucer\WpAiAgent\Licensing\Access::premium() ) {
+			return;
+		}
 		$this->store(
 			'php',
 			(string) ( $error['message'] ?? '' ),
@@ -125,7 +129,7 @@ class DebugCenter {
 	 */
 	public function enqueue_capture( string $hook ): void {
 		unset( $hook );
-		if ( ! Settings::debug_mode() || ! current_user_can( 'manage_options' ) ) {
+		if ( ! Settings::debug_mode() || ! current_user_can( 'manage_options' ) || ! \CodeSaucer\WpAiAgent\Licensing\Access::premium() ) {
 			return;
 		}
 		wp_enqueue_script(

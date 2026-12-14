@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace CodeSaucer\WpAiAgent;
 
+use CodeSaucer\WpAiAgent\Licensing\LicenseManager;
+use CodeSaucer\WpAiAgent\Licensing\Trial;
 use CodeSaucer\WpAiAgent\Support\Paths;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -40,12 +42,17 @@ class Activator {
 				false
 			);
 		}
+		// The trial starts on the first activation on this domain and is never reset.
+		( new Trial() )->ensure_started();
+		LicenseManager::schedule();
 	}
 
 	/**
 	 * Deactivation keeps snapshots and the guard so a bad change can still roll back.
+	 * Trial records and the license are kept too; only the daily license check is removed.
 	 */
 	public static function deactivate(): void {
+		LicenseManager::unschedule();
 	}
 
 	/**
@@ -64,6 +71,12 @@ class Activator {
 		delete_option( 'wpaa_db_version' );
 		delete_option( 'wpaa_owned_plugins' );
 		delete_option( 'wpaa_debug_offset' );
+
+		// The stored license may go. Trial records (wpaa_trial, wpaa_trial_server, the
+		// _wpaa_ts_* option, the uploads file) and wpaa_instance_id are kept on purpose
+		// so deleting and reinstalling the plugin does not restart the trial.
+		delete_option( LicenseManager::OPTION );
+		LicenseManager::unschedule();
 
 		$guard = WP_CONTENT_DIR . '/mu-plugins/wp-ai-agent-guard.php';
 		if ( is_file( $guard ) ) {

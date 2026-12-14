@@ -52,6 +52,7 @@ class GitHubExport {
 	 * @return array<string, mixed>
 	 */
 	public function push(): array {
+		\CodeSaucer\WpAiAgent\Licensing\Access::assert_premium();
 		$token = Settings::api_key( 'github' );
 		$repo  = Settings::github_repo();
 		if ( '' === $token || '' === $repo || ! preg_match( '#^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$#', $repo ) ) {

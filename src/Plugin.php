@@ -10,6 +10,10 @@ declare(strict_types=1);
 namespace CodeSaucer\WpAiAgent;
 
 use CodeSaucer\WpAiAgent\Admin\AdminPage;
+use CodeSaucer\WpAiAgent\Admin\LicensePage;
+use CodeSaucer\WpAiAgent\Licensing\Gate;
+use CodeSaucer\WpAiAgent\Licensing\LicenseManager;
+use CodeSaucer\WpAiAgent\Licensing\Trial;
 use CodeSaucer\WpAiAgent\Changes\PatchManager;
 use CodeSaucer\WpAiAgent\Changes\Pipeline;
 use CodeSaucer\WpAiAgent\Debug\DebugCenter;
@@ -41,12 +45,31 @@ class Plugin {
 	 */
 	public function boot(): void {
 		Database::maybe_upgrade();
+
+		// Safety features are NOT gated by the license or trial. They protect changes
+		// that were already applied, so turning them off after a trial ends could leave
+		// a site broken: the mu-plugin fatal-error guard, rollback-marker sync, and
+		// patch re-apply after plugin/theme upgrades always run.
 		Activator::install_guard();
 		( new Pipeline() )->sync_guard();
-		( new AdminPage() )->hooks();
-		( new Controller() )->hooks();
 		( new PatchManager() )->hooks();
+
+		// Premium features check Access::premium() themselves (REST, AJAX, agent, tools, pipeline, export, debug).
+		( new AdminPage() )->hooks();
+		( new LicensePage() )->hooks();
+		( new Controller() )->hooks();
 		( new DebugCenter() )->hooks();
+		( new Gate() )->hooks();
+
+		add_action( LicenseManager::CRON_HOOK, array( LicenseManager::class, 'cron' ) );
+		add_action(
+			'admin_init',
+			static function () {
+				// Start the trial if it is missing (and heal deleted copies), and keep the daily check scheduled.
+				( new Trial() )->ensure_started();
+				LicenseManager::schedule();
+			}
+		);
 
 		add_action(
 			'init',

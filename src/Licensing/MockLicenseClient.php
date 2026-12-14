@@ -57,6 +57,8 @@ final class MockLicenseClient implements LicenseClientInterface {
 	}
 
 	/**
+	 * Result for a mock key.
+	 *
 	 * @param string $key Key.
 	 * @param bool   $validating Whether this is a re-check.
 	 */

@@ -15,6 +15,7 @@ use CodeSaucer\WpAiAgent\AI\ProviderRegistry;
 use CodeSaucer\WpAiAgent\Features\Language;
 use CodeSaucer\WpAiAgent\Database;
 use CodeSaucer\WpAiAgent\Extensions\ExtensionPoints;
+use CodeSaucer\WpAiAgent\Licensing\Access;
 use CodeSaucer\WpAiAgent\Log\UsageLog;
 use CodeSaucer\WpAiAgent\Settings\Settings;
 use CodeSaucer\WpAiAgent\Support\Query;
@@ -40,6 +41,8 @@ class AgentLoop {
 	 * @return array<string, mixed>
 	 */
 	public function send( int $user_id, string $message, string $preferred_plugin = '', ?callable $emit = null ): array {
+		// Premium only. Covers the JSON and the streaming (emit) paths.
+		Access::assert_premium();
 		$message = trim( $message );
 		if ( '' === $message ) {
 			throw new UserException( __( 'Write a request first.', 'wp-ai-agent' ) );

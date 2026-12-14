@@ -9,6 +9,8 @@ declare(strict_types=1);
 
 namespace CodeSaucer\WpAiAgent\Admin;
 
+use CodeSaucer\WpAiAgent\Licensing\Access;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
@@ -39,18 +41,44 @@ class AdminPage {
 			'dashicons-shield',
 			58
 		);
+		add_submenu_page(
+			'wp-ai-agent',
+			__( 'WP AI Agent', 'wp-ai-agent' ),
+			__( 'Agent', 'wp-ai-agent' ),
+			'manage_options',
+			'wp-ai-agent',
+			array( $this, 'render' )
+		);
+		( new LicensePage() )->menu();
 	}
 
 	/**
-	 * Render the mount node.
+	 * Render the mount node, or a locked panel when premium is paused.
 	 */
 	public function render(): void {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'You do not have permission to use WP AI Agent.', 'wp-ai-agent' ) );
 		}
+		if ( ! Access::premium() ) {
+			$this->render_locked();
+			return;
+		}
 		echo '<div class="wrap"><h1 class="screen-reader-text">';
 		echo esc_html__( 'WP AI Agent', 'wp-ai-agent' );
 		echo '</h1><div id="wpaa-app"></div></div>';
+	}
+
+	/**
+	 * Locked panel with an upgrade link. The React app is not loaded.
+	 */
+	private function render_locked(): void {
+		echo '<div class="wrap"><h1>' . esc_html__( 'WP AI Agent', 'wp-ai-agent' ) . '</h1>';
+		echo '<div style="background:#fff;border:1px solid #c3c4c7;border-left:4px solid #dba617;border-radius:4px;padding:20px 24px;max-width:760px;margin-top:16px">';
+		echo '<h2 style="margin-top:0"><span class="dashicons dashicons-lock" aria-hidden="true"></span> ' . esc_html__( 'Premium features are paused', 'wp-ai-agent' ) . '</h2>';
+		echo '<p>' . esc_html__( 'Your free trial has ended or your license is not active. The AI agent, staging and applying changes, GitHub export, and debug capture are paused until you upgrade.', 'wp-ai-agent' ) . '</p>';
+		echo '<p>' . esc_html__( 'Your site and data are untouched: earlier changes stay in place, and the fatal-error guard and patch re-apply after updates keep protecting them.', 'wp-ai-agent' ) . '</p>';
+		echo '<p><a class="button button-primary button-hero" href="' . esc_url( Access::upgrade_url() ) . '">' . esc_html__( 'Upgrade or activate a license', 'wp-ai-agent' ) . '</a></p>';
+		echo '</div></div>';
 	}
 
 	/**
@@ -59,7 +87,7 @@ class AdminPage {
 	 * @param string $hook Current admin page.
 	 */
 	public function assets( string $hook ): void {
-		if ( 'toplevel_page_wp-ai-agent' !== $hook ) {
+		if ( 'toplevel_page_wp-ai-agent' !== $hook || ! Access::premium() ) {
 			return;
 		}
 

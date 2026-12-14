@@ -14,6 +14,8 @@ use CodeSaucer\WpAiAgent\AI\ProviderRegistry;
 use CodeSaucer\WpAiAgent\Changes\Pipeline;
 use CodeSaucer\WpAiAgent\Debug\DebugCenter;
 use CodeSaucer\WpAiAgent\Extensions\ExtensionPoints;
+use CodeSaucer\WpAiAgent\Licensing\Access;
+use CodeSaucer\WpAiAgent\Licensing\LicenseManager;
 use CodeSaucer\WpAiAgent\Log\AuditLog;
 use CodeSaucer\WpAiAgent\Log\UsageLog;
 use CodeSaucer\WpAiAgent\Settings\Settings;
@@ -97,13 +99,110 @@ class Controller {
 		register_rest_route( self::NS, '/debug/explain', array( $post + array( 'callback' => array( $this, 'explain' ) ) ) );
 		register_rest_route( self::NS, '/debug/propose-fix', array( $post + array( 'callback' => array( $this, 'propose_fix' ) ) ) );
 		register_rest_route( self::NS, '/extensions', array( $read + array( 'callback' => array( $this, 'extensions' ) ) ) );
+
+		// License routes: administrators only, never gated, so a locked site can upgrade.
+		$admin_read = array(
+			'methods'             => 'GET',
+			'permission_callback' => array( $this, 'can_admin' ),
+		);
+		$admin_post = array(
+			'methods'             => 'POST',
+			'permission_callback' => array( $this, 'can_admin' ),
+		);
+		register_rest_route( self::NS, '/license', array( $admin_read + array( 'callback' => array( $this, 'license' ) ) ) );
+		register_rest_route(
+			self::NS,
+			'/license/activate',
+			array(
+				$admin_post + array(
+					'callback' => array( $this, 'license_activate' ),
+					'args'     => array(
+						'license_key' => array(
+							'type'     => 'string',
+							'required' => true,
+						),
+					),
+				),
+			)
+		);
+		register_rest_route( self::NS, '/license/deactivate', array( $admin_post + array( 'callback' => array( $this, 'license_deactivate' ) ) ) );
+		register_rest_route( self::NS, '/license/check', array( $admin_post + array( 'callback' => array( $this, 'license_check' ) ) ) );
 	}
 
 	/**
-	 * Administrators only.
+	 * Administrators only, and premium (license or trial) for every feature route.
+	 *
+	 * @return bool|\WP_Error
 	 */
-	public function can(): bool {
+	public function can() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return false;
+		}
+		if ( ! Access::premium() ) {
+			return new \WP_Error(
+				'wpaa_premium_required',
+				Access::locked_message(),
+				array(
+					'status'      => 403,
+					'upgrade_url' => Access::upgrade_url(),
+				)
+			);
+		}
+		return true;
+	}
+
+	/**
+	 * Administrators only, not gated.
+	 */
+	public function can_admin(): bool {
 		return current_user_can( 'manage_options' );
+	}
+
+	/**
+	 * Trial and license state.
+	 */
+	public function license(): \WP_REST_Response {
+		return new \WP_REST_Response( Access::state() );
+	}
+
+	/**
+	 * Activate a license key.
+	 *
+	 * @param \WP_REST_Request $request Request.
+	 */
+	public function license_activate( \WP_REST_Request $request ): \WP_REST_Response {
+		return $this->guard(
+			function () use ( $request ) {
+				( new LicenseManager() )->activate( LicenseManager::sanitize_key( (string) $request->get_param( 'license_key' ) ) );
+				AuditLog::record( get_current_user_id(), 'license.activated', __( 'A license key was activated.', 'wp-ai-agent' ) );
+				return Access::state();
+			}
+		);
+	}
+
+	/**
+	 * Deactivate the license on this site.
+	 */
+	public function license_deactivate(): \WP_REST_Response {
+		return $this->guard(
+			function () {
+				( new LicenseManager() )->deactivate();
+				AuditLog::record( get_current_user_id(), 'license.deactivated', __( 'The license key was deactivated.', 'wp-ai-agent' ) );
+				return Access::state();
+			}
+		);
+	}
+
+	/**
+	 * Re-check the license now.
+	 */
+	public function license_check(): \WP_REST_Response {
+		return $this->guard(
+			function () {
+				( new LicenseManager() )->recheck();
+				return Access::state();
+			}
+		);
 	}
 
 	/**
@@ -360,6 +459,20 @@ class Controller {
 		$params = $request->get_json_params();
 		if ( ! is_array( $params ) ) {
 			$params = $request->get_params();
+		}
+		if ( ! Access::premium() ) {
+			// The permission callback already refuses this; keep the stream path closed on its own too.
+			wp_send_json(
+				array(
+					'code'    => 'wpaa_premium_required',
+					'message' => Access::locked_message(),
+					'data'    => array(
+						'status'      => 403,
+						'upgrade_url' => Access::upgrade_url(),
+					),
+				),
+				403
+			);
 		}
 		while ( ob_get_level() > 0 ) {
 			ob_end_flush();

@@ -22,7 +22,7 @@ interface LicenseClientInterface {
 	/**
 	 * Activate a key for this site.
 	 *
-	 * @param string               $key License key.
+	 * @param string                $key License key.
 	 * @param array<string, string> $site Config::site().
 	 */
 	public function activate( string $key, array $site ): LicenseResult;
@@ -30,7 +30,7 @@ interface LicenseClientInterface {
 	/**
 	 * Release this site's activation.
 	 *
-	 * @param string               $key License key.
+	 * @param string                $key License key.
 	 * @param array<string, string> $site Config::site().
 	 */
 	public function deactivate( string $key, array $site ): LicenseResult;
@@ -38,7 +38,7 @@ interface LicenseClientInterface {
 	/**
 	 * Check a key that is already activated.
 	 *
-	 * @param string               $key License key.
+	 * @param string                $key License key.
 	 * @param array<string, string> $site Config::site().
 	 */
 	public function validate( string $key, array $site ): LicenseResult;
@@ -47,7 +47,7 @@ interface LicenseClientInterface {
 	 * Register the trial and return the server's trial start, or null when unknown.
 	 *
 	 * @param array<string, string> $site Config::site().
-	 * @param int                  $local_start Local trial start.
+	 * @param int                   $local_start Local trial start.
 	 */
 	public function register_trial( array $site, int $local_start ): ?int;
 }

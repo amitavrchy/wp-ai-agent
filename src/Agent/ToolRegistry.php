@@ -68,6 +68,12 @@ class ToolRegistry {
 	 * @return array<string, mixed>
 	 */
 	public function dispatch( string $name, array $args, int $user_id, string $preferred ): array {
+		if ( ! \CodeSaucer\WpAiAgent\Licensing\Access::premium() ) {
+			return array(
+				'ok'    => false,
+				'error' => \CodeSaucer\WpAiAgent\Licensing\Access::locked_message(),
+			);
+		}
 		if ( ! isset( $this->tools[ $name ] ) ) {
 			return array(
 				'ok'    => false,

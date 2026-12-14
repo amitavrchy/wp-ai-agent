@@ -19,6 +19,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 final class HttpLicenseClient implements LicenseClientInterface {
 
 	/**
+	 * Client for one license server.
+	 *
 	 * @param string $base Base URL without a trailing slash.
 	 */
 	public function __construct( private string $base ) {
@@ -61,8 +63,10 @@ final class HttpLicenseClient implements LicenseClientInterface {
 	}
 
 	/**
-	 * @param string               $path Endpoint.
-	 * @param string               $key License key.
+	 * Call a license endpoint. 5xx and non-JSON bodies count as network errors.
+	 *
+	 * @param string                $path Endpoint.
+	 * @param string                $key License key.
 	 * @param array<string, string> $site Site identity.
 	 */
 	private function license_call( string $path, string $key, array $site ): LicenseResult {
@@ -78,6 +82,8 @@ final class HttpLicenseClient implements LicenseClientInterface {
 	}
 
 	/**
+	 * POST JSON.
+	 *
 	 * @param string               $path Endpoint.
 	 * @param array<string, mixed> $body JSON body.
 	 * @return array{code: int, json: array<string, mixed>|null, error: string}

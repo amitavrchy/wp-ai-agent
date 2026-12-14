@@ -83,6 +83,9 @@ class PatchManager {
 	/**
 	 * Re-apply after a plugin or theme update.
 	 *
+	 * Not license-gated: patches the administrator already approved must survive
+	 * updates even after a trial or license ends, or the site could change behaviour.
+	 *
 	 * @param object|null          $upgrader Upgrader instance. Unused.
 	 * @param array<string, mixed> $extra Hook data.
 	 */

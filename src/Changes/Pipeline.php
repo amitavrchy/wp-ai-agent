@@ -49,6 +49,7 @@ class Pipeline {
 	 * @return array<string, mixed>
 	 */
 	public function stage( int $user_id, array $input ): array {
+		\CodeSaucer\WpAiAgent\Licensing\Access::assert_premium();
 		$decision = DecisionStore::get( $user_id );
 		if ( ! $decision ) {
 			throw new UserException( __( 'Call evaluate_request before staging a change.', 'wp-ai-agent' ) );
@@ -106,6 +107,7 @@ class Pipeline {
 	 * @return array<string, mixed>
 	 */
 	public function approve( int $id, int $user_id, bool $confirm_rewrite = false ): array {
+		\CodeSaucer\WpAiAgent\Licensing\Access::assert_premium();
 		if ( function_exists( 'set_time_limit' ) ) {
 			set_time_limit( 180 );
 		}
@@ -292,6 +294,9 @@ class Pipeline {
 
 	/**
 	 * If the fatal guard restored files, mark the change set rolled back.
+	 *
+	 * Not license-gated: it finishes a rollback the guard already started, so it must
+	 * keep working after a trial or license ends.
 	 */
 	public function sync_guard(): void {
 		$marker = Paths::data_dir() . '/rollback-marker.json';

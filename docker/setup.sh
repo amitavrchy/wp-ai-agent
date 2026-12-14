@@ -40,6 +40,8 @@ wp config set WP_DEBUG true --raw
 wp config set WP_DEBUG_LOG true --raw
 wp config set WP_DEBUG_DISPLAY false --raw
 wp config set WP_AI_AGENT_STUB_PROVIDER true --raw
+# Local licensing: mock keys (WPAA-MOCK-PRO-1234, ...) and WP_AI_AGENT_DEV_TIME_OFFSET work. Never on a public site.
+wp config set WP_AI_AGENT_LICENSE_MOCK true --raw
 wp config set WP_MEMORY_LIMIT "512M"
 
 wp rewrite structure '/%postname%/' --hard
