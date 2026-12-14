@@ -12,6 +12,69 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+if ( ! defined( 'WP_AI_AGENT_GUARD_WINDOW' ) ) {
+	// Seconds after a successful change during which a fatal still rolls it back.
+	define( 'WP_AI_AGENT_GUARD_WINDOW', 180 );
+}
+
+if ( ! function_exists( 'wp_ai_agent_guard_invalidate' ) ) {
+	/**
+	 * Drop cached bytecode for one file in this process's opcache.
+	 *
+	 * @param string $file Absolute path.
+	 */
+	function wp_ai_agent_guard_invalidate( $file ) {
+		$file = (string) $file;
+		if ( '' === $file || ! str_ends_with( strtolower( $file ), '.php' ) ) {
+			return;
+		}
+		if ( function_exists( 'opcache_invalidate' ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- opcache.restrict_api can make this warn.
+			@opcache_invalidate( $file, true );
+		}
+	}
+}
+
+/**
+ * The approval may run in another PHP process (wp-cli, cron) whose opcache is not
+ * this web server's. Before any regular plugin loads, drop this server's cached
+ * bytecode for files the current change touches, so the loopback health check and
+ * the next visitors run the code that is really on disk.
+ */
+( static function () {
+	if ( ! function_exists( 'opcache_invalidate' ) ) {
+		return;
+	}
+	$dir   = WP_CONTENT_DIR . '/wp-ai-agent-data';
+	$state = $dir . '/active-changeset.json';
+	if ( is_readable( $state ) ) {
+		$data = json_decode( (string) file_get_contents( $state ), true );
+		if ( is_array( $data ) ) {
+			$phase = (string) ( $data['phase'] ?? 'applying' );
+			$age   = time() - (int) ( $data['applied_at'] ?? 0 );
+			if ( 'applying' === $phase || ( 'applied' === $phase && $age >= 0 && $age < WP_AI_AGENT_GUARD_WINDOW ) ) {
+				foreach ( (array) ( $data['files'] ?? array() ) as $file ) {
+					wp_ai_agent_guard_invalidate( $file );
+				}
+			}
+		}
+	}
+
+	// Files written, restored, or deleted in the last minute (including rollbacks).
+	$pending = $dir . '/opcache-pending.json';
+	if ( is_readable( $pending ) ) {
+		$list = json_decode( (string) file_get_contents( $pending ), true );
+		if ( is_array( $list ) ) {
+			$now = time();
+			foreach ( $list as $file => $written ) {
+				if ( is_string( $file ) && is_int( $written ) && $now - $written < 60 ) {
+					wp_ai_agent_guard_invalidate( $file );
+				}
+			}
+		}
+	}
+} )();
+
 /**
  * Disable plugins for this request only when the header is signed with the site salt.
  * Used by the conflict bisect. It never writes the active_plugins option.
@@ -57,6 +120,11 @@ register_shutdown_function(
 		if ( ! is_array( $data ) || empty( $data['snapshot'] ) ) {
 			return;
 		}
+		$age = time() - (int) ( $data['applied_at'] ?? 0 );
+		if ( 'applied' === ( $data['phase'] ?? 'applying' ) && ( $age < 0 || $age >= WP_AI_AGENT_GUARD_WINDOW ) ) {
+			// The change passed its health check and the guard window has closed.
+			return;
+		}
 
 		$error_file = isset( $error['file'] ) ? wp_normalize_path( (string) $error['file'] ) : '';
 		$matches    = false;
@@ -74,11 +142,10 @@ register_shutdown_function(
 			}
 		}
 		if ( ! $matches ) {
-			$age        = time() - (int) ( $data['applied_at'] ?? 0 );
 			$content    = wp_normalize_path( WP_CONTENT_DIR );
 			$in_content = str_starts_with( $error_file, $content . '/plugins/' ) || str_starts_with( $error_file, $content . '/themes/' );
 			$own_plugin = str_contains( $error_file, '/plugins/wp-ai-agent/' );
-			if ( $age >= 0 && $age < 180 && $in_content && ! $own_plugin ) {
+			if ( $age >= 0 && $age < WP_AI_AGENT_GUARD_WINDOW && $in_content && ! $own_plugin ) {
 				$matches = true;
 			}
 		}
@@ -96,7 +163,8 @@ register_shutdown_function(
 			return;
 		}
 
-		$root = wp_normalize_path( WP_CONTENT_DIR );
+		$root     = wp_normalize_path( WP_CONTENT_DIR );
+		$restored = array();
 		foreach ( $decoded['files'] ?? array() as $relative => $info ) {
 			if ( ! is_string( $relative ) || ! is_array( $info ) || str_contains( $relative, '..' ) ) {
 				continue;
@@ -108,6 +176,7 @@ register_shutdown_function(
 			if ( empty( $info['existed'] ) ) {
 				if ( is_file( $dest ) ) {
 					@unlink( $dest );
+					$restored[] = $dest;
 				}
 				continue;
 			}
@@ -117,6 +186,31 @@ register_shutdown_function(
 					mkdir( dirname( $dest ), 0755, true );
 				}
 				copy( $src, $dest );
+				$restored[] = $dest;
+			}
+		}
+
+		// The next request must run the restored files, not the cached broken ones.
+		foreach ( $restored as $file ) {
+			if ( function_exists( 'wp_opcache_invalidate' ) ) {
+				wp_opcache_invalidate( $file, true );
+			} else {
+				wp_ai_agent_guard_invalidate( $file );
+			}
+			if ( function_exists( 'do_action' ) ) {
+				do_action( 'wp_ai_agent_file_written', $file );
+			}
+		}
+		if ( $restored ) {
+			$pending_file = $dir . '/opcache-pending.json';
+			$pending      = is_readable( $pending_file ) ? json_decode( (string) file_get_contents( $pending_file ), true ) : array();
+			$pending      = is_array( $pending ) ? $pending : array();
+			foreach ( $restored as $file ) {
+				$pending[ $file ] = time();
+			}
+			$tmp = $pending_file . '.' . getmypid() . '.tmp';
+			if ( false !== file_put_contents( $tmp, (string) wp_json_encode( $pending ) ) ) {
+				@rename( $tmp, $pending_file );
 			}
 		}
 

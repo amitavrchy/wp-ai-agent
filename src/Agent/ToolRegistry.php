@@ -53,9 +53,45 @@ class ToolRegistry {
 	public function definitions(): array {
 		$out = array();
 		foreach ( $this->tools as $tool ) {
-			$out[] = $tool['schema'];
+			$schema = $tool['schema'];
+			if ( isset( $schema['function']['parameters'] ) && is_array( $schema['function']['parameters'] ) ) {
+				$schema['function']['parameters'] = self::normalize_schema( $schema['function']['parameters'] );
+			}
+			$out[] = $schema;
 		}
 		return $out;
+	}
+
+	/**
+	 * Make a JSON schema encode as valid JSON Schema.
+	 *
+	 * An empty PHP array encodes as [], but "properties" must be an object. Gemini
+	 * rejects [] outright ("Cannot bind a list to map for field 'properties'").
+	 *
+	 * @param array<string, mixed> $schema Schema.
+	 * @return array<string, mixed>
+	 */
+	public static function normalize_schema( array $schema ): array {
+		foreach ( $schema as $key => $value ) {
+			if ( 'properties' === $key && ( array() === $value || ( $value instanceof \stdClass && ! get_object_vars( $value ) ) ) ) {
+				$schema[ $key ] = new \stdClass();
+				continue;
+			}
+			if ( 'properties' === $key && is_array( $value ) ) {
+				// A map of property name => schema. Normalize each schema, keep the names.
+				foreach ( $value as $name => $child ) {
+					if ( is_array( $child ) ) {
+						$value[ $name ] = self::normalize_schema( $child );
+					}
+				}
+				$schema[ $key ] = $value;
+				continue;
+			}
+			if ( is_array( $value ) ) {
+				$schema[ $key ] = self::normalize_schema( $value );
+			}
+		}
+		return $schema;
 	}
 
 	/**

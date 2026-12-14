@@ -102,7 +102,9 @@ class Activator {
 		if ( is_file( $dest ) && md5_file( $source ) === md5_file( $dest ) ) {
 			return;
 		}
-		copy( $source, $dest );
+		if ( copy( $source, $dest ) ) {
+			\CodeSaucer\WpAiAgent\Support\Paths::invalidate_file( $dest );
+		}
 	}
 
 	/**

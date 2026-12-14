@@ -211,6 +211,123 @@ class Paths {
 	}
 
 	/**
+	 * Seconds the mu-plugin keeps invalidating recently written files.
+	 *
+	 * Longer than any sensible opcache.revalidate_freq, so a web server whose
+	 * opcache is separate from the writing process (wp-cli, cron) still drops
+	 * stale bytecode for files this plugin wrote, restored, or deleted.
+	 */
+	public const OPCACHE_PENDING_TTL = 60; // Keep in sync with mu-plugin/wp-ai-agent-guard.php.
+
+	/**
+	 * Drop cached bytecode for a file this plugin just wrote, restored, or deleted.
+	 *
+	 * Without this the loopback health check (and visitors, for up to
+	 * opcache.revalidate_freq seconds) run the old code, so a fatal change can pass.
+	 *
+	 * @param string $file Absolute path.
+	 */
+	public static function invalidate_file( string $file ): void {
+		$file = wp_normalize_path( $file );
+		if ( ! function_exists( 'wp_opcache_invalidate' ) && is_readable( ABSPATH . 'wp-admin/includes/file.php' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+		}
+		if ( function_exists( 'wp_opcache_invalidate' ) ) {
+			wp_opcache_invalidate( $file, true );
+		} elseif ( function_exists( 'opcache_invalidate' ) ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- opcache.restrict_api can make this warn.
+			@opcache_invalidate( $file, true );
+		}
+		self::queue_invalidation( array( $file ) );
+
+		/**
+		 * Fires after WP AI Agent writes, restores, or deletes a file.
+		 *
+		 * Hosts with their own code caches can flush them here.
+		 *
+		 * @param string $file Absolute path.
+		 */
+		do_action( 'wp_ai_agent_file_written', $file );
+	}
+
+	/**
+	 * Drop cached bytecode for every PHP file under a directory, before it is deleted.
+	 *
+	 * @param string $dir Absolute directory path.
+	 */
+	public static function invalidate_directory( string $dir ): void {
+		$dir = wp_normalize_path( untrailingslashit( $dir ) );
+		if ( ! is_dir( $dir ) ) {
+			return;
+		}
+		if ( ! function_exists( 'wp_opcache_invalidate_directory' ) && is_readable( ABSPATH . 'wp-admin/includes/file.php' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/file.php';
+		}
+		$files    = array();
+		$iterator = new \RecursiveIteratorIterator( new \RecursiveDirectoryIterator( $dir, \FilesystemIterator::SKIP_DOTS ) );
+		foreach ( $iterator as $item ) {
+			if ( $item instanceof \SplFileInfo && $item->isFile() && 'php' === strtolower( $item->getExtension() ) ) {
+				$files[] = wp_normalize_path( $item->getPathname() );
+			}
+		}
+		if ( function_exists( 'wp_opcache_invalidate_directory' ) ) {
+			wp_opcache_invalidate_directory( $dir );
+		} elseif ( function_exists( 'opcache_invalidate' ) ) {
+			foreach ( $files as $file ) {
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				@opcache_invalidate( $file, true );
+			}
+		}
+		self::queue_invalidation( $files );
+		foreach ( $files as $file ) {
+			/** This action is documented in src/Support/Paths.php */
+			do_action( 'wp_ai_agent_file_written', $file );
+		}
+	}
+
+	/**
+	 * Remember files the mu-plugin should invalidate in the web server's own opcache.
+	 *
+	 * @param array<int, string> $files Absolute paths.
+	 */
+	private static function queue_invalidation( array $files ): void {
+		$files = array_filter(
+			$files,
+			static function ( $file ) {
+				return is_string( $file ) && str_ends_with( strtolower( $file ), '.php' );
+			}
+		);
+		if ( ! $files ) {
+			return;
+		}
+		$path    = self::data_dir() . '/opcache-pending.json';
+		$now     = time();
+		$pending = array();
+		if ( is_readable( $path ) ) {
+			$decoded = json_decode( (string) file_get_contents( $path ), true );
+			if ( is_array( $decoded ) ) {
+				foreach ( $decoded as $file => $time ) {
+					if ( is_string( $file ) && is_int( $time ) && $now - $time < self::OPCACHE_PENDING_TTL ) {
+						$pending[ $file ] = $time;
+					}
+				}
+			}
+		}
+		foreach ( $files as $file ) {
+			$pending[ $file ] = $now;
+		}
+		$pending = array_slice( $pending, -500, null, true );
+		$tmp     = $path . '.' . wp_generate_password( 6, false, false ) . '.tmp';
+		if ( false !== file_put_contents( $tmp, (string) wp_json_encode( $pending ) ) ) {
+			// Rename is atomic, so the mu-plugin never reads half a file.
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+			if ( ! @rename( $tmp, $path ) ) {
+				wp_delete_file( $tmp );
+			}
+		}
+	}
+
+	/**
 	 * Protected data directory for snapshots. Not web-executable.
 	 */
 	public static function data_dir(): string {

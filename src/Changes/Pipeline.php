@@ -26,6 +26,12 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Pipeline {
 
+	/**
+	 * Seconds after a successful apply during which the mu-plugin guard may still roll it back.
+	 * The mu-plugin hard-codes the same value because it cannot load this class.
+	 */
+	public const GUARD_WINDOW = 180;
+
 	private OperationValidator $validator;
 
 	private PhpLinter $linter;
@@ -132,9 +138,9 @@ class Pipeline {
 
 		$this->update_status( $id, 'applying', array() );
 		$snapshot = $this->snapshot( $id, $ops );
-		$this->write_active_state( $id, $snapshot, $ops );
 
 		try {
+			$this->write_active_state( $id, $snapshot, $ops );
 			$patch_ids = $this->apply( $id, $ops );
 		} catch ( \Throwable $e ) {
 			$this->restore_snapshot( $snapshot );
@@ -189,7 +195,9 @@ class Pipeline {
 			return $view;
 		}
 
-		$this->clear_active_state();
+		// Keep the marker for GUARD_WINDOW seconds so the mu-plugin can still roll this
+		// change back if a later request fatals under plugins or themes.
+		$this->mark_active_applied( $id );
 		$this->remember_owned( $ops );
 		$this->update_status(
 			$id,
@@ -245,6 +253,8 @@ class Pipeline {
 		if ( ! $target || 'applied' !== $target['status'] ) {
 			throw new UserException( __( 'You can only restore to a change that is currently applied.', 'wp-ai-agent' ) );
 		}
+		// The guard must not act on a change that is being undone on purpose.
+		$this->clear_active_state();
 
 		$table = Database::table( 'change_sets' );
 		$later = Query::all(
@@ -287,6 +297,7 @@ class Pipeline {
 		if ( ! $row ) {
 			throw new UserException( __( 'There is no applied change to undo.', 'wp-ai-agent' ) );
 		}
+		$this->clear_active_state();
 		$this->rollback_row( $row, $user_id );
 		$fresh = $this->row( (int) $row['id'] );
 		return $fresh ? $this->present( $fresh, true ) : array();
@@ -299,6 +310,7 @@ class Pipeline {
 	 * keep working after a trial or license ends.
 	 */
 	public function sync_guard(): void {
+		$this->expire_active_state();
 		$marker = Paths::data_dir() . '/rollback-marker.json';
 		if ( ! is_file( $marker ) ) {
 			return;
@@ -448,6 +460,7 @@ class Pipeline {
 		if ( false === file_put_contents( $absolute, $contents ) ) {
 			throw new UserException( __( 'The file could not be written. PHP needs to be able to write to wp-content.', 'wp-ai-agent' ) );
 		}
+		Paths::invalidate_file( $absolute );
 	}
 
 	/**
@@ -651,6 +664,7 @@ class Pipeline {
 			if ( empty( $info['existed'] ) ) {
 				if ( is_file( $dest ) ) {
 					wp_delete_file( $dest );
+					Paths::invalidate_file( $dest );
 				}
 				continue;
 			}
@@ -658,6 +672,7 @@ class Pipeline {
 			if ( is_file( $src ) ) {
 				wp_mkdir_p( dirname( $dest ) );
 				copy( $src, $dest );
+				Paths::invalidate_file( $dest );
 			}
 		}
 
@@ -753,6 +768,13 @@ class Pipeline {
 		}
 		if ( $files ) {
 			deactivate_plugins( $files );
+			foreach ( $files as $file ) {
+				if ( str_contains( $file, '/' ) ) {
+					Paths::invalidate_directory( WP_PLUGIN_DIR . '/' . dirname( $file ) );
+				} else {
+					Paths::invalidate_file( WP_PLUGIN_DIR . '/' . $file );
+				}
+			}
 			delete_plugins( $files );
 		}
 	}
@@ -796,19 +818,92 @@ class Pipeline {
 		}
 		$payload = array(
 			'change_set_id' => $id,
+			'phase'         => 'applying',
 			'applied_at'    => time(),
 			'snapshot'      => $snapshot,
 			'files'         => array_values( array_unique( $files ) ),
 			'roots'         => array_values( array_unique( $roots ) ),
 		);
-		file_put_contents( Paths::data_dir() . '/active-changeset.json', (string) wp_json_encode( $payload ) );
+		$this->write_marker( $payload );
+	}
+
+	/**
+	 * After a passing health check, keep the marker open for the guard window.
+	 *
+	 * @param int $id Change set id.
+	 */
+	private function mark_active_applied( int $id ): void {
+		$data = $this->read_marker();
+		if ( ! is_array( $data ) || (int) ( $data['change_set_id'] ?? 0 ) !== $id ) {
+			return;
+		}
+		$data['phase']      = 'applied';
+		$data['applied_at'] = time();
+		$this->write_marker( $data );
+	}
+
+	/**
+	 * Remove an applied marker once the guard window has closed. Runs on every boot.
+	 */
+	private function expire_active_state(): void {
+		$file = WP_CONTENT_DIR . '/wp-ai-agent-data/active-changeset.json';
+		if ( ! is_file( $file ) ) {
+			return;
+		}
+		$data = $this->read_marker();
+		if ( ! is_array( $data ) ) {
+			return;
+		}
+		$age = \CodeSaucer\WpAiAgent\Licensing\Clock::now() - (int) ( $data['applied_at'] ?? 0 );
+		if ( 'applied' === ( $data['phase'] ?? '' ) && $age >= self::GUARD_WINDOW ) {
+			$this->clear_active_state();
+		}
+	}
+
+	/**
+	 * Current marker, or null.
+	 *
+	 * @return array<string, mixed>|null
+	 */
+	public function active_state(): ?array {
+		return $this->read_marker();
+	}
+
+	/**
+	 * @return array<string, mixed>|null
+	 */
+	private function read_marker(): ?array {
+		$file = WP_CONTENT_DIR . '/wp-ai-agent-data/active-changeset.json';
+		if ( ! is_readable( $file ) ) {
+			return null;
+		}
+		$data = json_decode( (string) file_get_contents( $file ), true );
+		return is_array( $data ) ? $data : null;
+	}
+
+	/**
+	 * Write the marker atomically so the guard never reads half a file.
+	 *
+	 * @param array<string, mixed> $payload Marker.
+	 */
+	private function write_marker( array $payload ): void {
+		$file = Paths::data_dir() . '/active-changeset.json';
+		$tmp  = $file . '.' . wp_generate_password( 6, false, false ) . '.tmp';
+		if ( false === file_put_contents( $tmp, (string) wp_json_encode( $payload ) ) ) {
+			throw new UserException( __( 'Could not write the rollback marker. PHP needs to be able to write to wp-content.', 'wp-ai-agent' ) );
+		}
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+		if ( ! rename( $tmp, $file ) ) {
+			wp_delete_file( $tmp );
+			throw new UserException( __( 'Could not write the rollback marker. PHP needs to be able to write to wp-content.', 'wp-ai-agent' ) );
+		}
 	}
 
 	/**
 	 * Remove the active-changeset marker.
 	 */
 	private function clear_active_state(): void {
-		$file = Paths::data_dir() . '/active-changeset.json';
+		$file = WP_CONTENT_DIR . '/wp-ai-agent-data/active-changeset.json';
 		if ( is_file( $file ) ) {
 			wp_delete_file( $file );
 		}

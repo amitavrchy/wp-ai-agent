@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace CodeSaucer\WpAiAgent\Settings;
 
 use CodeSaucer\WpAiAgent\Encryption\KeyVault;
+use CodeSaucer\WpAiAgent\Support\UrlGuard;
 use CodeSaucer\WpAiAgent\UserException;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -98,8 +99,13 @@ class Settings {
 	 * Custom OpenAI-compatible base URL, without a trailing slash.
 	 */
 	public static function custom_base_url(): string {
-		$url = trim( (string) self::all()['custom_base_url'] );
-		return rtrim( $url, '/' );
+		$url = rtrim( trim( (string) self::all()['custom_base_url'] ), '/' );
+		// Re-check on use: a value stored by an older version, or a host whose DNS
+		// now points at a metadata address, must not be requested.
+		if ( '' === $url || ! UrlGuard::endpoint_allowed( $url ) ) {
+			return '';
+		}
+		return $url;
 	}
 
 	/**
@@ -192,9 +198,12 @@ class Settings {
 			throw new UserException( __( 'Enter a model id using letters, numbers, and . _ : / -', 'wp-ai-agent' ) );
 		}
 
-		$base = isset( $input['custom_base_url'] ) ? esc_url_raw( trim( (string) $input['custom_base_url'] ) ) : (string) $current['custom_base_url'];
-		if ( '' !== $base && ! preg_match( '#^https?://#i', $base ) ) {
-			throw new UserException( __( 'The custom endpoint must be an http or https URL.', 'wp-ai-agent' ) );
+		if ( isset( $input['custom_base_url'] ) ) {
+			// Validate the raw input. esc_url_raw() would turn "not a url" into http://not%20a%20url.
+			$base = UrlGuard::validate_endpoint( (string) $input['custom_base_url'] );
+			$base = '' === $base ? '' : esc_url_raw( $base, array( 'http', 'https' ) );
+		} else {
+			$base = (string) $current['custom_base_url'];
 		}
 
 		$keys = $current['keys'];
@@ -219,17 +228,16 @@ class Settings {
 		$paths = $current['health_paths'] ?? array();
 		if ( isset( $input['health_paths'] ) ) {
 			$raw   = is_array( $input['health_paths'] ) ? $input['health_paths'] : preg_split( '/\r\n|\r|\n/', (string) $input['health_paths'] );
-			$paths = array();
+			$paths     = array();
+			$site_host = (string) wp_parse_url( home_url(), PHP_URL_HOST );
 			foreach ( (array) $raw as $path ) {
 				$path = trim( (string) $path );
 				if ( '' === $path ) {
 					continue;
 				}
-				if ( str_starts_with( $path, '/' ) ) {
-					$paths[] = $path;
-				} else {
-					$paths[] = esc_url_raw( $path );
-				}
+				// Relative paths, or absolute URLs on this site's own host. Anything else throws.
+				$path    = UrlGuard::validate_health_path( $path, $site_host );
+				$paths[] = str_starts_with( $path, '/' ) ? $path : esc_url_raw( $path, array( 'http', 'https' ) );
 			}
 		}
 

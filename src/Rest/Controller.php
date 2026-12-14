@@ -583,10 +583,8 @@ class Controller {
 	public function woo_report( \WP_REST_Request $request ): \WP_REST_Response {
 		return $this->guard(
 			function () use ( $request ) {
-				$period = sanitize_key( (string) $request->get_param( 'period' ) );
-				if ( '' === $period ) {
-					$period = 'month';
-				}
+				// Validated (today|week|month|year, empty = month) by WooHelper; anything else is a 400.
+				$period = sanitize_text_field( (string) $request->get_param( 'period' ) );
 				return ( new \CodeSaucer\WpAiAgent\Features\WooHelper() )->report( $period );
 			}
 		);

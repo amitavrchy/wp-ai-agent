@@ -28,12 +28,62 @@ class WooHelper {
 	}
 
 	/**
+	 * Report periods and their length in days.
+	 *
+	 * @var array<string, int>
+	 */
+	private const PERIODS = array(
+		'today' => 1,
+		'week'  => 7,
+		'month' => 30,
+		'year'  => 365,
+	);
+
+	/**
+	 * Whether the checkout page is built with the woocommerce/checkout block.
+	 *
+	 * The block checkout ignores woocommerce_checkout_fields; fields must be
+	 * registered with woocommerce_register_additional_checkout_field instead.
+	 */
+	public function checkout_uses_block(): bool {
+		if ( ! $this->available() || ! function_exists( 'wc_get_page_id' ) ) {
+			return false;
+		}
+		$page_id = (int) wc_get_page_id( 'checkout' );
+		if ( $page_id <= 0 ) {
+			return false;
+		}
+		$post = get_post( $page_id );
+		if ( ! $post instanceof \WP_Post ) {
+			return false;
+		}
+		return has_block( 'woocommerce/checkout', $post );
+	}
+
+	/**
+	 * Validate a report period. Empty means month.
+	 *
+	 * @param string $period today|week|month|year.
+	 */
+	public static function normalize_period( string $period ): string {
+		$period = strtolower( trim( $period ) );
+		if ( '' === $period ) {
+			return 'month';
+		}
+		if ( ! isset( self::PERIODS[ $period ] ) ) {
+			throw new UserException( __( 'The report period must be today, week, month, or year.', 'wp-ai-agent' ) );
+		}
+		return $period;
+	}
+
+	/**
 	 * Sales totals for a period.
 	 *
-	 * @param string $period today|week|month.
+	 * @param string $period today|week|month|year. Empty means month.
 	 * @return array<string, mixed>
 	 */
 	public function report( string $period ): array {
+		$period = self::normalize_period( $period );
 		$this->require_woo();
 		$after = $this->after( $period );
 		$orders = wc_get_orders(
@@ -278,14 +328,8 @@ class WooHelper {
 	 * @param string $period Period key.
 	 */
 	private function after( string $period ): string {
-		$now = time();
-		if ( 'today' === $period ) {
-			return (string) ( $now - DAY_IN_SECONDS );
-		}
-		if ( 'week' === $period ) {
-			return (string) ( $now - 7 * DAY_IN_SECONDS );
-		}
-		return (string) ( $now - 30 * DAY_IN_SECONDS );
+		$days = self::PERIODS[ $period ] ?? self::PERIODS['month'];
+		return (string) ( time() - $days * DAY_IN_SECONDS );
 	}
 
 	/**

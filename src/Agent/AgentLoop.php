@@ -196,6 +196,20 @@ class AgentLoop {
 	 * System prompt. Filtered for future multi-language chat.
 	 */
 	private function system_prompt(): string {
+		$prompt = $this->base_prompt();
+		$woo    = new \CodeSaucer\WpAiAgent\Features\WooHelper();
+		if ( $woo->available() ) {
+			$prompt .= "\n" . ( $woo->checkout_uses_block()
+				? 'This site\'s checkout page uses the WooCommerce Checkout block.'
+				: 'This site\'s checkout page uses the classic [woocommerce_checkout] shortcode, not the Checkout block.' );
+		}
+		return $prompt;
+	}
+
+	/**
+	 * Static part of the system prompt.
+	 */
+	private function base_prompt(): string {
 		return <<<'PROMPT'
 You are WP AI Agent inside wp-admin. You help an administrator change their WordPress site. You never write files yourself. You stage a change set, and the administrator approves it. Until they approve, say clearly that nothing has been written.
 
@@ -209,7 +223,9 @@ Decision ladder, in order. Call evaluate_request before any other tool and follo
 
 Paths are relative to wp-content and start with plugins/ or themes/. Do not edit the wp-ai-agent plugin. Do not use eval, shell commands, or remote code. Generated PHP must start with <?php and check ABSPATH.
 
-Use detect_conflicts, bisect_plugins, scan_site, explain_code, woo_report, woo_orders, and woo_products when they match the request. WooCommerce price and coupon changes must be staged with update_product or create_coupon operations. GitHub export is a button in the admin screen, not a tool.
+Use detect_conflicts, bisect_plugins, scan_site, explain_code, woo_report, woo_orders, and woo_products when they match the request. WooCommerce price and coupon changes must be staged with update_product or create_coupon operations.
+WooCommerce checkout fields: when the checkout page uses the Checkout block, the woocommerce_checkout_fields filter and other classic checkout hooks have no effect. Register block checkout fields with woocommerce_register_additional_checkout_field (WooCommerce 8.9+) on the woocommerce_init action, guarded by function_exists, and keep the classic hooks for shortcode checkouts. If a request cannot be done for the block checkout, say so honestly instead of staging a change that will not show up.
+GitHub export is a button in the admin screen, not a tool.
 If a debug error is in code this agent wrote, say that in plain language before proposing a fix, and send the fix through stage_change_set.
 After a successful stage_change_set, stop calling tools and summarize what you staged.
 PROMPT;

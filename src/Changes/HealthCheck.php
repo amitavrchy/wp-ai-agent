@@ -98,8 +98,9 @@ class HealthCheck {
 		}
 
 		foreach ( \CodeSaucer\WpAiAgent\Settings\Settings::health_paths() as $index => $path ) {
+			// Relative paths are on this site. Absolute URLs were limited to this site's host when saved.
 			$urls[ 'extra_' . $index ] = array(
-				'url'  => $path,
+				'url'  => str_starts_with( $path, '/' ) ? home_url( $path ) : $path,
 				'auth' => false,
 			);
 		}
@@ -128,47 +129,15 @@ class HealthCheck {
 	 * @return array<string, mixed>
 	 */
 	private function request( string $url, bool $authenticated ): array {
-		$result = $this->http( $url, $authenticated, array() );
-		if ( ! empty( $result['connect_error'] ) ) {
-			$fallback = $this->docker_loopback( $url );
-			if ( $fallback ) {
-				$result = $this->http( $fallback['url'], $authenticated, $fallback['headers'] );
-			}
-		}
-		if ( ! empty( $result['connect_error'] ) ) {
-			$parts = wp_parse_url( $url );
-			$host  = is_array( $parts ) && ! empty( $parts['host'] ) ? $parts['host'] : 'localhost';
-			if ( ! empty( $parts['port'] ) ) {
-				$host .= ':' . $parts['port'];
-			}
-			$path   = ( $parts['path'] ?? '/' ) . ( isset( $parts['query'] ) ? '?' . $parts['query'] : '' );
-			$result = $this->http(
-				'http://wordpress' . $path,
-				$authenticated,
-				array( 'Host' => $host )
-			);
-		}
-		return $result;
-	}
-
-	/**
-	 * HTTP GET.
-	 *
-	 * @param string                $url URL.
-	 * @param bool                  $authenticated Send auth cookies.
-	 * @param array<string, string> $headers Extra headers.
-	 * @return array<string, mixed>
-	 */
-	private function http( string $url, bool $authenticated, array $headers ): array {
 		$args = array(
 			'timeout'     => 20,
 			'redirection' => 0,
 			'sslverify'   => false,
-			'headers'     => $headers,
+			'headers'     => array(),
 			'cookies'     => $authenticated ? $this->auth_cookies() : array(),
 		);
 
-		$response = wp_remote_get( $url, $args );
+		$response = \CodeSaucer\WpAiAgent\Support\Loopback::get( $url, $args );
 		if ( is_wp_error( $response ) ) {
 			return array(
 				'ok'            => false,
@@ -190,30 +159,6 @@ class HealthCheck {
 			'connect_error' => false,
 			'code'          => $code,
 			'detail'        => $fatal ? __( 'The response looks like a PHP fatal error.', 'wp-ai-agent' ) : '',
-		);
-	}
-
-	/**
-	 * Inside Docker, siteurl may be localhost:8080 while Apache listens on port 80.
-	 *
-	 * @param string $url Original URL.
-	 * @return array{url: string, headers: array<string, string>}|null
-	 */
-	private function docker_loopback( string $url ): ?array {
-		$parts = wp_parse_url( $url );
-		if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
-			return null;
-		}
-		$path = ( $parts['path'] ?? '/' ) . ( isset( $parts['query'] ) ? '?' . $parts['query'] : '' );
-		$host = $parts['host'];
-		if ( ! empty( $parts['port'] ) ) {
-			$host .= ':' . $parts['port'];
-		}
-		return array(
-			'url'     => 'http://127.0.0.1' . $path,
-			'headers' => array(
-				'Host' => $host,
-			),
 		);
 	}
 

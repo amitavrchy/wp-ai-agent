@@ -293,6 +293,26 @@ add_action(
 		}
 	}
 );
+
+// The Checkout block ignores woocommerce_checkout_fields. WooCommerce 8.9+ registers
+// block checkout fields with the Additional Checkout Fields API and saves them itself.
+add_action(
+	'woocommerce_init',
+	static function () {
+		if ( ! function_exists( 'woocommerce_register_additional_checkout_field' ) ) {
+			return;
+		}
+		woocommerce_register_additional_checkout_field(
+			array(
+				'id'       => 'wpaa/delivery-note',
+				'label'    => __( 'Delivery note', 'wp-ai-agent-custom' ),
+				'location' => 'order',
+				'type'     => 'text',
+				'required' => false,
+			)
+		);
+	}
+);
 PHP;
 	}
 

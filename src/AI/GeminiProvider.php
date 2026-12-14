@@ -94,20 +94,8 @@ class GeminiProvider implements ProviderInterface {
 			);
 		}
 		if ( $tools ) {
-			$declarations = array();
-			foreach ( $tools as $tool ) {
-				$fn             = isset( $tool['function'] ) && is_array( $tool['function'] ) ? $tool['function'] : array();
-				$declarations[] = array(
-					'name'        => (string) ( $fn['name'] ?? '' ),
-					'description' => (string) ( $fn['description'] ?? '' ),
-					'parameters'  => isset( $fn['parameters'] ) && is_array( $fn['parameters'] ) ? $fn['parameters'] : array(
-						'type'       => 'object',
-						'properties' => new \stdClass(),
-					),
-				);
-			}
 			$body['tools'] = array(
-				array( 'functionDeclarations' => $declarations ),
+				array( 'functionDeclarations' => self::declarations( $tools ) ),
 			);
 		}
 
@@ -167,6 +155,39 @@ class GeminiProvider implements ProviderInterface {
 			isset( $usage['candidatesTokenCount'] ) ? (int) $usage['candidatesTokenCount'] : 0,
 			isset( $options['model'] ) ? (string) $options['model'] : 'gemini-2.5-flash'
 		);
+	}
+
+	/**
+	 * Gemini functionDeclarations for OpenAI-style tools.
+	 *
+	 * @param array<int, array<string, mixed>> $tools Tools.
+	 * @return array<int, array<string, mixed>>
+	 */
+	public static function declarations( array $tools ): array {
+		$declarations = array();
+		foreach ( $tools as $tool ) {
+			$fn = isset( $tool['function'] ) && is_array( $tool['function'] ) ? $tool['function'] : array();
+			$params = isset( $fn['parameters'] ) && is_array( $fn['parameters'] ) ? $fn['parameters'] : array(
+				'type'       => 'object',
+				'properties' => array(),
+			);
+			$declarations[] = array(
+				'name'        => (string) ( $fn['name'] ?? '' ),
+				'description' => (string) ( $fn['description'] ?? '' ),
+				'parameters'  => self::normalize_schema( $params ),
+			);
+		}
+		return $declarations;
+	}
+
+	/**
+	 * Recursively turn every empty "properties" into an object, so it encodes as {} not [].
+	 *
+	 * @param array<string, mixed> $schema JSON schema.
+	 * @return array<string, mixed>
+	 */
+	public static function normalize_schema( array $schema ): array {
+		return \CodeSaucer\WpAiAgent\Agent\ToolRegistry::normalize_schema( $schema );
 	}
 
 	/**

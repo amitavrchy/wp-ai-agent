@@ -41,6 +41,44 @@ class OperationValidator {
 	);
 
 	/**
+	 * Functions generated PHP may not call, name as a callback string, or reference.
+	 *
+	 * @var array<int, string>
+	 */
+	private const BLOCKED_FUNCTIONS = array(
+		'eval',
+		'assert',
+		'create_function',
+		'exec',
+		'system',
+		'shell_exec',
+		'passthru',
+		'popen',
+		'proc_open',
+		'pcntl_exec',
+		'dl',
+	);
+
+	/**
+	 * Indirect-call helpers that defeat a name-based filter.
+	 *
+	 * @var array<int, string>
+	 */
+	private const BLOCKED_CALLERS = array(
+		'call_user_func',
+		'call_user_func_array',
+		'forward_static_call',
+		'forward_static_call_array',
+	);
+
+	/**
+	 * File extensions write_file, rewrite_file and replace_in_file may touch.
+	 *
+	 * @var array<int, string>
+	 */
+	private const ALLOWED_EXTENSIONS = array( 'php', 'js', 'css', 'json', 'txt', 'md', 'html', 'htm', 'po', 'pot' );
+
+	/**
 	 * Options the agent may not change.
 	 *
 	 * @var array<int, string>
@@ -139,7 +177,7 @@ class OperationValidator {
 	 * @return array<string, mixed>
 	 */
 	private function write_file( array $operation, string $rung ): array {
-		$path     = Paths::relative( (string) ( $operation['path'] ?? '' ) );
+		$path     = self::assert_file_type( Paths::relative( (string) ( $operation['path'] ?? '' ) ) );
 		$contents = (string) ( $operation['contents'] ?? '' );
 		$this->assert_size( $contents );
 		$slug = Paths::plugin_slug( $path );
@@ -175,7 +213,7 @@ class OperationValidator {
 	 * @return array<string, mixed>
 	 */
 	private function replace_in_file( array $operation, string $rung ): array {
-		$path    = Paths::relative( (string) ( $operation['path'] ?? '' ) );
+		$path    = self::assert_file_type( Paths::relative( (string) ( $operation['path'] ?? '' ) ) );
 		$find    = (string) ( $operation['find'] ?? '' );
 		$replace = (string) ( $operation['replace'] ?? '' );
 		$slug    = Paths::plugin_slug( $path );
@@ -209,7 +247,7 @@ class OperationValidator {
 			$after = Differ::replace_once( $after, $pair[0], $pair[1] );
 		}
 		$this->assert_size( $after );
-		$this->assert_safe_php( $path, $after );
+		$this->assert_safe_php( $path, $after, $before );
 
 		$target_type = null !== Paths::theme_slug( $path ) ? 'theme' : 'plugin';
 		$target      = 'theme' === $target_type ? (string) Paths::theme_slug( $path ) : Paths::plugin_basename_for_slug( (string) $slug );
@@ -228,7 +266,7 @@ class OperationValidator {
 		if ( 'third_party_patch' !== $rung ) {
 			throw new UserException( __( 'Replacing a whole third-party file is only allowed on the patch step, and it still needs an extra confirmation when you approve.', 'wp-ai-agent' ) );
 		}
-		$path = Paths::relative( (string) ( $operation['path'] ?? '' ) );
+		$path = self::assert_file_type( Paths::relative( (string) ( $operation['path'] ?? '' ) ) );
 		$slug = Paths::plugin_slug( $path );
 		if ( Paths::SELF_SLUG === $slug || ( null !== $slug && Paths::is_owned_slug( $slug ) ) ) {
 			throw new UserException( __( 'Owned plugins can be rewritten with write_file. rewrite_file is for third-party files.', 'wp-ai-agent' ) );
@@ -239,7 +277,7 @@ class OperationValidator {
 		}
 		$contents = (string) ( $operation['contents'] ?? '' );
 		$this->assert_size( $contents );
-		$this->assert_safe_php( $path, $contents );
+		$this->assert_safe_php( $path, $contents, (string) file_get_contents( $absolute ) );
 		$target_type = null !== Paths::theme_slug( $path ) ? 'theme' : 'plugin';
 		$target      = 'theme' === $target_type ? (string) Paths::theme_slug( $path ) : Paths::plugin_basename_for_slug( (string) $slug );
 		$op          = $this->file_op( 'rewrite_file', $path, $contents, true, $target_type, $target );
@@ -457,18 +495,199 @@ class OperationValidator {
 	}
 
 	/**
+	 * Only known text file types, and no dot-files or dot-directories (.htaccess, .user.ini).
+	 *
+	 * @param string $path Relative path that already passed Paths::relative().
+	 * @return string The same path.
+	 */
+	public static function assert_file_type( string $path ): string {
+		foreach ( explode( '/', $path ) as $segment ) {
+			if ( str_starts_with( $segment, '.' ) ) {
+				throw new UserException( __( 'The agent cannot write dot-files or files inside dot-folders, such as .htaccess or .user.ini.', 'wp-ai-agent' ) );
+			}
+		}
+		$extension = strtolower( (string) pathinfo( $path, PATHINFO_EXTENSION ) );
+		if ( ! in_array( $extension, self::ALLOWED_EXTENSIONS, true ) ) {
+			throw new UserException(
+				sprintf(
+					/* translators: %s: list of file extensions */
+					__( 'The agent can only write these file types: %s.', 'wp-ai-agent' ),
+					implode( ', ', self::ALLOWED_EXTENSIONS )
+				)
+			);
+		}
+		return $path;
+	}
+
+	/**
+	 * Reject dangerous generated PHP.
+	 *
+	 * For patches to existing files, $before is the current file: only constructs that
+	 * the change adds are rejected, so third-party code that already uses, say,
+	 * call_user_func can still be patched.
+	 *
 	 * @param string $path Relative path.
 	 * @param string $contents File contents.
+	 * @param string $before Current contents of the file being patched, if any.
 	 */
-	private function assert_safe_php( string $path, string $contents ): void {
-		if ( ! str_ends_with( $path, '.php' ) ) {
+	private function assert_safe_php( string $path, string $contents, string $before = '' ): void {
+		if ( ! str_ends_with( strtolower( $path ), '.php' ) ) {
 			return;
 		}
 		foreach ( self::BLOCKED_CODE as $pattern ) {
-			if ( preg_match( $pattern, $contents ) ) {
+			$added = (int) preg_match_all( $pattern, $contents );
+			$had   = '' === $before ? 0 : (int) preg_match_all( $pattern, $before );
+			if ( $added > $had ) {
 				throw new UserException( __( 'Generated PHP cannot use eval, shell commands, or similar functions. Ask for a WordPress API instead.', 'wp-ai-agent' ) );
 			}
 		}
+
+		$new = array_count_values( self::php_violations( $contents ) );
+		$old = '' === $before ? array() : array_count_values( self::php_violations( $before ) );
+		foreach ( $new as $violation => $count ) {
+			if ( $count > ( $old[ $violation ] ?? 0 ) ) {
+				throw new UserException( self::violation_message( (string) $violation ) );
+			}
+		}
+	}
+
+	/**
+	 * Token-level scan for calls that a regex can miss.
+	 *
+	 * @param string $code PHP source.
+	 * @return array<int, string> One entry per violation, such as "call:system" or "variable-call".
+	 */
+	public static function php_violations( string $code ): array {
+		$tokens = array();
+		foreach ( token_get_all( $code ) as $token ) {
+			if ( is_array( $token ) && in_array( $token[0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true ) ) {
+				continue;
+			}
+			$tokens[] = $token;
+		}
+
+		$blocked  = array_merge( self::BLOCKED_FUNCTIONS, self::BLOCKED_CALLERS );
+		$fq_name  = defined( 'T_NAME_FULLY_QUALIFIED' ) ? T_NAME_FULLY_QUALIFIED : -1;
+		$nullsafe = defined( 'T_NULLSAFE_OBJECT_OPERATOR' ) ? T_NULLSAFE_OBJECT_OPERATOR : -1;
+		$out      = array();
+		$count    = count( $tokens );
+
+		for ( $i = 0; $i < $count; $i++ ) {
+			$token = $tokens[ $i ];
+			$prev  = $i > 0 ? $tokens[ $i - 1 ] : null;
+			$next  = $i + 1 < $count ? $tokens[ $i + 1 ] : null;
+
+			if ( '`' === $token ) {
+				$out[] = 'backtick';
+				continue;
+			}
+
+			if ( '(' === $token && null !== $prev ) {
+				// $f(...), $obj->$m(...), Cls::$m(...), $arr['k'](...), (expr)(...), f()(...).
+				if ( is_array( $prev ) && T_VARIABLE === $prev[0] ) {
+					$before_var = $i > 1 ? $tokens[ $i - 2 ] : null;
+					if ( ! ( is_array( $before_var ) && T_NEW === $before_var[0] ) ) {
+						$out[] = 'variable-call';
+					}
+				} elseif ( ']' === $prev || ')' === $prev ) {
+					$out[] = 'variable-call';
+				}
+				continue;
+			}
+
+			if ( ! is_array( $token ) ) {
+				continue;
+			}
+
+			if ( T_EVAL === $token[0] ) {
+				$out[] = 'call:eval';
+				continue;
+			}
+
+			if ( in_array( $token[0], array( T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE ), true ) ) {
+				$j = $i + 1;
+				while ( $j < $count && '(' === $tokens[ $j ] ) {
+					++$j;
+				}
+				if ( $j < $count && is_array( $tokens[ $j ] ) && T_CONSTANT_ENCAPSED_STRING === $tokens[ $j ][0] ) {
+					$target = self::string_value( $tokens[ $j ][1] );
+					if ( preg_match( '#^[a-z][a-z0-9+.\-]*://#i', $target ) || preg_match( '#^(data|php|phar|expect|zip|glob|ftp)s?:#i', $target ) ) {
+						$out[] = 'remote-include';
+					}
+				}
+				continue;
+			}
+
+			if ( T_STRING === $token[0] || $fq_name === $token[0] ) {
+				$name = strtolower( ltrim( $token[1], '\\' ) );
+				if ( str_contains( $name, '\\' ) || ! in_array( $name, $blocked, true ) ) {
+					continue;
+				}
+				// Method calls, declarations, and class constants are not the global function.
+				if ( is_array( $prev ) && in_array( $prev[0], array( T_OBJECT_OPERATOR, $nullsafe, T_DOUBLE_COLON, T_FUNCTION, T_CONST ), true ) ) {
+					continue;
+				}
+				if ( in_array( $name, self::BLOCKED_CALLERS, true ) ) {
+					$out[] = 'caller:' . $name;
+				} elseif ( '(' === $next ) {
+					$out[] = 'call:' . $name;
+				}
+				continue;
+			}
+
+			if ( T_CONSTANT_ENCAPSED_STRING === $token[0] ) {
+				// Only start at the first literal of a 'a' . 'b' chain.
+				if ( '.' === $prev && $i > 1 && is_array( $tokens[ $i - 2 ] ) && T_CONSTANT_ENCAPSED_STRING === $tokens[ $i - 2 ][0] ) {
+					continue;
+				}
+				$value = self::string_value( $token[1] );
+				$j     = $i;
+				while ( $j + 2 < $count && '.' === $tokens[ $j + 1 ] && is_array( $tokens[ $j + 2 ] ) && T_CONSTANT_ENCAPSED_STRING === $tokens[ $j + 2 ][0] ) {
+					$value .= self::string_value( $tokens[ $j + 2 ][1] );
+					$j     += 2;
+				}
+				$name = strtolower( ltrim( trim( $value ), '\\' ) );
+				if ( in_array( $name, $blocked, true ) ) {
+					$out[] = 'string:' . $name;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Value of a quoted PHP string literal, close enough for name matching.
+	 *
+	 * @param string $literal Literal including quotes.
+	 */
+	private static function string_value( string $literal ): string {
+		$quote = substr( $literal, 0, 1 );
+		$inner = substr( $literal, 1, -1 );
+		if ( '"' === $quote ) {
+			return stripcslashes( $inner );
+		}
+		return str_replace( array( '\\\\', "\\'" ), array( '\\', "'" ), $inner );
+	}
+
+	/**
+	 * Plain-language reason for a violation.
+	 *
+	 * @param string $violation Violation key.
+	 */
+	private static function violation_message( string $violation ): string {
+		if ( 'variable-call' === $violation ) {
+			return __( 'Generated PHP cannot call a function through a variable (for example $f()). Call the WordPress function by name instead.', 'wp-ai-agent' );
+		}
+		if ( 'remote-include' === $violation ) {
+			return __( 'Generated PHP cannot include or require remote URLs or stream wrappers.', 'wp-ai-agent' );
+		}
+		if ( str_starts_with( $violation, 'caller:' ) ) {
+			return __( 'Generated PHP cannot use call_user_func, call_user_func_array, or forward_static_call. Call the function by name instead.', 'wp-ai-agent' );
+		}
+		if ( str_starts_with( $violation, 'string:' ) ) {
+			return __( 'Generated PHP cannot pass eval, shell commands, or similar functions as a callback name.', 'wp-ai-agent' );
+		}
+		return __( 'Generated PHP cannot use eval, shell commands, or similar functions. Ask for a WordPress API instead.', 'wp-ai-agent' );
 	}
 
 	/**

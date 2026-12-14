@@ -98,11 +98,14 @@ class FeatureTools {
 
 		$tools->register(
 			'woo_report',
-			'Sales totals and best sellers for today, week, or month. Read-only.',
+			'Sales totals and best sellers for today, week, month, or year. Read-only.',
 			array(
 				'type'       => 'object',
 				'properties' => array(
-					'period' => array( 'type' => 'string' ),
+					'period' => array(
+						'type' => 'string',
+						'enum' => array( 'today', 'week', 'month', 'year' ),
+					),
 				),
 			),
 			static function ( array $args ): array {

@@ -168,7 +168,10 @@ class PatchManager {
 				}
 				$updated = (string) $merged['content'];
 			}
-			file_put_contents( $absolute, $updated );
+			if ( false === file_put_contents( $absolute, $updated ) ) {
+				throw new UserException( __( 'The patched file could not be written.', 'wp-ai-agent' ) );
+			}
+			Paths::invalidate_file( $absolute );
 			Query::update(
 				'patches',
 				array(

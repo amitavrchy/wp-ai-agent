@@ -74,7 +74,8 @@ class ConflictDetector {
 	public function probe( array $disable ): array {
 		$disable = array_values( array_filter( array_map( 'strval', $disable ) ) );
 		$header  = self::header_for( $disable );
-		$response = wp_remote_get(
+		// Loopback fallbacks for Docker/port-mapped sites; the signed header goes on every attempt.
+		$response = \CodeSaucer\WpAiAgent\Support\Loopback::get(
 			home_url( '/' ),
 			array(
 				'timeout'     => 20,
